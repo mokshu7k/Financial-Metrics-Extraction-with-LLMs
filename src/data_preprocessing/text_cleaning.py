@@ -55,58 +55,26 @@ class FinancialTextCleaner:
         
         # File parsing patterns
         self.file_pattern = re.compile(r'([A-Za-z\s]+)\s+(q[1-4])\s+(\d{4})\.pdf', re.IGNORECASE)
-        
-        # Financial metrics extraction patterns
-        self.financial_patterns = {
-            'revenue_from_operations': [
-                r'revenue\s+from\s+operations[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'total\s+revenue(?:\s+from\s+operations)?[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'net\s+sales[^\d]*?(\d+(?:[\d,\.]*)?)'
-            ],
-            'total_income': [
-                r'total\s+income[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'total\s+revenue[^\d]*?(\d+(?:[\d,\.]*)?)'
-            ],
-            'net_profit': [
-                r'net\s+profit(?:\s+for\s+the\s+period)?[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'profit\s+after\s+tax[^\d]*?(\d+(?:[\d,\.]*)?)'
-            ],
-            'basic_eps': [
-                r'basic\s+earnings\s+per\s+share[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'basic.*?eps[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'earnings\s+per\s+share.*?re\.?\s*1[^\d]*?(\d+(?:[\d,\.]*)?)'
-            ],
-            'total_assets': [
-                r'total\s+assets[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'assets\s+total[^\d]*?(\d+(?:[\d,\.]*)?)'
-            ],  
-            'total_liabilities': [
-                r'total\s+liabilities[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'liabilities\s+total[^\d]*?(\d+(?:[\d,\.]*)?)'
-            ],
-            'interim_equity_dividend': [
-                r'interim\s+equity\s+dividend[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'interim.*?dividend[^\d]*?(\d+(?:[\d,\.]*)?)'
-            ],
-            'gross_margin': [
-                r'gross\s+margin[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'gross\s+profit\s+margin[^\d]*?(\d+(?:[\d,\.]*)?)'
-            ],
-            'operating_margin': [
-                r'operating\s+margin[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'operating\s+profit\s+margin[^\d]*?(\d+(?:[\d,\.]*)?)'
-            ],
-            'foods_business_revenue': [
-                r'foods\s+business\s+revenue[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'food.*?revenue[^\d]*?(\d+(?:[\d,\.]*)?)'
-            ],
-            'premium_personal_care_contribution': [
-                r'premium\s+personal\s+care\s+contribution[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'premium.*?personal.*?care.*?domestic.*?revenue[^\d]*?(\d+(?:[\d,\.]*)?)',
-                r'personal\s+care.*?contribution[^\d]*?(\d+(?:[\d,\.]*)?)'
-            ]
-        }
+
+        # Load financial metric regex patterns from config (company-agnostic)
+        self._load_metric_patterns()
     
+    def _load_metric_patterns(self):
+        """Load metric regex patterns from config for universal and per-company metrics."""
+        self.universal_patterns = {
+            key: cfg.get('regex_patterns', [])
+            for key, cfg in self.config.get('metrics.universal', {}).items()
+        }
+        self.per_company_patterns = {
+            company.upper(): {
+                key: cfg.get('regex_patterns', [])
+                for key, cfg in metrics.items()
+            }
+            for company, metrics in self.config.get('metrics.per_company', {}).items()
+        }
+        # Alias kept for any code that references financial_patterns directly
+        self.financial_patterns = self.universal_patterns
+
     @timer("PDF text extraction")
     def extract_pdf_text(self, file_path: Path) -> str:
         """Extract text from PDF using pdfplumber for better handling."""
@@ -175,15 +143,25 @@ class FinancialTextCleaner:
         
         return text.strip()
     
-    def extract_financial_metrics(self, text: str) -> Dict[str, Optional[float]]:
-        """Extract key financial metrics from text."""
+    def extract_financial_metrics(self, text: str, company: str = None) -> Dict[str, Optional[float]]:
+        """Extract key financial metrics from text.
+
+        Args:
+            text: Cleaned document text.
+            company: Company name (used to include company-specific patterns).
+        """
+        # Merge universal patterns with any company-specific ones
+        patterns = dict(self.universal_patterns)
+        if company:
+            patterns.update(self.per_company_patterns.get(company.upper(), {}))
+
         metrics = {}
         text_lower = text.lower()
-        
-        for metric_name, patterns in self.financial_patterns.items():
+
+        for metric_name, pattern_list in patterns.items():
             metric_value = None
             
-            for pattern in patterns:
+            for pattern in pattern_list:
                 matches = re.findall(pattern, text_lower, re.IGNORECASE | re.DOTALL)
                 if matches:
                     try:
@@ -193,9 +171,9 @@ class FinancialTextCleaner:
                         break
                     except (ValueError, IndexError):
                         continue
-            
+
             metrics[metric_name] = metric_value
-        
+
         return metrics
     
     def extract_transcript_sections(self, text: str) -> Dict[str, str]:
@@ -255,7 +233,7 @@ class FinancialTextCleaner:
             if doc_type == 'financial':
                 cleaned_text = self.clean_financial_filing_text(raw_text)
                 sections = {'full_document': cleaned_text}
-                metrics = self.extract_financial_metrics(cleaned_text)
+                metrics = self.extract_financial_metrics(cleaned_text, company)
             else:  # transcript
                 cleaned_text = self.clean_transcript_text(raw_text)
                 sections = self.extract_transcript_sections(cleaned_text)

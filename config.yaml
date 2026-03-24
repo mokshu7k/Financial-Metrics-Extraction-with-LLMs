@@ -198,6 +198,91 @@ logging:
     retrieval: "DEBUG"
     evaluation: "INFO"
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Financial metrics configuration
+#
+# universal  : metrics extracted / evaluated for every company
+# per_company: company-specific metrics — add a new block here when onboarding
+#              a new company; the rest of the pipeline picks them up automatically
+# ─────────────────────────────────────────────────────────────────────────────
+metrics:
+  universal:
+    revenue_from_operations:
+      label: "Revenue from operations"
+      type: numerical
+      regex_patterns:
+        - 'revenue\s+from\s+operations[^\d]*?(\d+(?:[\d,\.]*)?)'
+        - 'total\s+revenue(?:\s+from\s+operations)?[^\d]*?(\d+(?:[\d,\.]*)?)'
+        - 'net\s+sales[^\d]*?(\d+(?:[\d,\.]*)?)'
+    total_income:
+      label: "Total Income"
+      type: numerical
+      regex_patterns:
+        - 'total\s+income[^\d]*?(\d+(?:[\d,\.]*)?)'
+        - 'total\s+revenue[^\d]*?(\d+(?:[\d,\.]*)?)'
+    net_profit:
+      label: "Net profit for the period"
+      type: numerical
+      regex_patterns:
+        - 'net\s+profit(?:\s+for\s+the\s+period)?[^\d]*?(\d+(?:[\d,\.]*)?)'
+        - 'profit\s+after\s+tax[^\d]*?(\d+(?:[\d,\.]*)?)'
+    basic_eps:
+      label: "Basic Earnings per share"
+      type: numerical
+      regex_patterns:
+        - 'basic\s+earnings\s+per\s+share[^\d]*?(\d+(?:[\d,\.]*)?)'
+        - 'basic.*?eps[^\d]*?(\d+(?:[\d,\.]*)?)'
+        - 'earnings\s+per\s+share.*?re\.?\s*1[^\d]*?(\d+(?:[\d,\.]*)?)'
+    total_assets:
+      label: "Total assets"
+      type: numerical
+      regex_patterns:
+        - 'total\s+assets[^\d]*?(\d+(?:[\d,\.]*)?)'
+        - 'assets\s+total[^\d]*?(\d+(?:[\d,\.]*)?)'
+    total_liabilities:
+      label: "Total liabilities"
+      type: numerical
+      regex_patterns:
+        - 'total\s+liabilities[^\d]*?(\d+(?:[\d,\.]*)?)'
+        - 'liabilities\s+total[^\d]*?(\d+(?:[\d,\.]*)?)'
+    interim_equity_dividend:
+      label: "Interim Equity Dividend"
+      type: numerical
+      regex_patterns:
+        - 'interim\s+equity\s+dividend[^\d]*?(\d+(?:[\d,\.]*)?)'
+        - 'interim.*?dividend[^\d]*?(\d+(?:[\d,\.]*)?)'
+    gross_margin:
+      label: "Gross Margin"
+      type: percentage
+      regex_patterns:
+        - 'gross\s+margin[^\d]*?(\d+(?:[\d,\.]*)?)'
+        - 'gross\s+profit\s+margin[^\d]*?(\d+(?:[\d,\.]*)?)'
+    operating_margin:
+      label: "Operating Margin"
+      type: percentage
+      regex_patterns:
+        - 'operating\s+margin[^\d]*?(\d+(?:[\d,\.]*)?)'
+        - 'operating\s+profit\s+margin[^\d]*?(\d+(?:[\d,\.]*)?)'
+
+  # Add company-specific metrics below.
+  # Key must match the company name as it appears after uppercasing the filename prefix.
+  per_company:
+    BRITANNIA:
+      foods_business_revenue:
+        label: "Foods Business Revenue"
+        type: numerical
+        regex_patterns:
+          - 'foods\s+business\s+revenue[^\d]*?(\d+(?:[\d,\.]*)?)'
+          - 'food.*?revenue[^\d]*?(\d+(?:[\d,\.]*)?)'
+    DABUR:
+      premium_personal_care_contribution:
+        label: "Premium Personal Care contribution to domestic revenue"
+        type: numerical
+        regex_patterns:
+          - 'premium\s+personal\s+care\s+contribution[^\d]*?(\d+(?:[\d,\.]*)?)'
+          - 'premium.*?personal.*?care.*?domestic.*?revenue[^\d]*?(\d+(?:[\d,\.]*)?)'
+          - 'personal\s+care.*?contribution[^\d]*?(\d+(?:[\d,\.]*)?)'
+
 # Resource limits
 resources:
   max_memory_gb: 8

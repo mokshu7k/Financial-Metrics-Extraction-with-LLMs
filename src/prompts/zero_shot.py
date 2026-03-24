@@ -4,27 +4,39 @@ from typing import Dict, List, Any, Optional
 
 class ZeroShotPrompt:
     """
-    Zero-shot prompt template for extracting financial metrics 
+    Zero-shot prompt template for extracting financial metrics
     without any context or examples.
+
+    Metrics are loaded from config.yaml so the prompt is fully company-agnostic:
+    universal metrics are applied to every company, and any extra metrics defined
+    under ``metrics.per_company.<COMPANY>`` are appended automatically.
     """
-    
-    # Metrics to extract based on your requirements
-    METRICS = [
-        "Revenue from operations",
-        "Total Income",
-        "Net profit for the period",
-        "Basic Earnings per share (of Re. 1/-each)",
-        "Total assets",
-        "Total liabilities",
-        "Interim Equity Dividend",
-        "Gross Margin",
-        "Operating Margin",
-        "Foods Business Revenue",
-        "Premium Personal Care contribution to domestic revenue"
-    ]
-    
-    @staticmethod
+
+    def __init__(self, config_path: str = "config.yaml"):
+        from ..utils.config_loader import ConfigLoader
+        self._config = ConfigLoader(config_path)
+
+    def _get_metrics_for_company(self, company: str) -> Dict[str, str]:
+        """Return {metric_key: label} for universal + company-specific metrics."""
+        metrics: Dict[str, str] = {}
+        for key, cfg in self._config.get('metrics.universal', {}).items():
+            metrics[key] = cfg.get('label', key)
+        per_company = self._config.get('metrics.per_company', {})
+        for key, cfg in per_company.get(company.upper(), {}).items():
+            metrics[key] = cfg.get('label', key)
+        return metrics
+
+    def _build_json_schema(self, metrics: Dict[str, str]) -> str:
+        """Build the JSON output schema string from the metric dict."""
+        percentage_keys = {'gross_margin', 'operating_margin'}
+        lines = []
+        for key in metrics:
+            unit = '"%"' if key in percentage_keys else '"<unit>"'
+            lines.append(f'        "{key}": {{"value": <number>, "unit": {unit}}}')
+        return "{\n" + ",\n".join(lines) + "\n    }"
+
     def create_extraction_prompt(
+        self,
         company: str,
         quarter: str,
         year: int,
@@ -32,19 +44,20 @@ class ZeroShotPrompt:
     ) -> str:
         """
         Create a zero-shot prompt for metric extraction.
-        
+
         Args:
             company: Company name
             quarter: Quarter (Q1, Q2, Q3, Q4)
             year: Year
             document_text: Full document text
-        
+
         Returns:
             Formatted prompt string
         """
-        
-        metrics_list = "\n".join([f"- {metric}" for metric in ZeroShotPrompt.METRICS])
-        
+        metrics = self._get_metrics_for_company(company)
+        metrics_list = "\n".join([f"- {label}" for label in metrics.values()])
+        json_schema = self._build_json_schema(metrics)
+
         prompt = f"""You are a financial analyst extracting key metrics from financial documents.
 
 Extract the following metrics from the financial document for {company} for {quarter} {year}:
@@ -66,27 +79,15 @@ Output format (JSON):
     "company": "{company}",
     "quarter": "{quarter}",
     "year": {year},
-    "metrics": {{
-        "revenue_from_operations": {{"value": <number>, "unit": "<unit>"}},
-        "total_income": {{"value": <number>, "unit": "<unit>"}},
-        "net_profit": {{"value": <number>, "unit": "<unit>"}},
-        "basic_eps": {{"value": <number>, "unit": "<unit>"}},
-        "total_assets": {{"value": <number>, "unit": "<unit>"}},
-        "total_liabilities": {{"value": <number>, "unit": "<unit>"}},
-        "interim_equity_dividend": {{"value": <number>, "unit": "<unit>"}},
-        "gross_margin": {{"value": <number>, "unit": "%"}},
-        "operating_margin": {{"value": <number>, "unit": "%"}},
-        "foods_business_revenue": {{"value": <number>, "unit": "<unit>"}},
-        "premium_personal_care_contribution": {{"value": <number>, "unit": "<unit>"}}
-    }}
+    "metrics": {json_schema}
 }}
 
 Extract the metrics now:"""
-        
+
         return prompt
-    
-    @staticmethod
+
     def create_commentary_extraction_prompt(
+        self,
         company: str,
         quarter: str,
         year: int,

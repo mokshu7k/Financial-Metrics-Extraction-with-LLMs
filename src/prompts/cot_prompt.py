@@ -4,12 +4,41 @@ from typing import Dict, List, Any
 
 class ChainOfThoughtPrompt:
     """
-    Chain-of-thought prompts that guide the model through 
+    Chain-of-thought prompts that guide the model through
     step-by-step reasoning for more accurate extraction.
+
+    Metrics are loaded from config.yaml so the prompt is fully company-agnostic:
+    universal metrics are applied to every company, and any extra metrics defined
+    under ``metrics.per_company.<COMPANY>`` are appended automatically.
     """
-    
-    @staticmethod
+
+    def __init__(self, config_path: str = "config.yaml"):
+        from ..utils.config_loader import ConfigLoader
+        self._config = ConfigLoader(config_path)
+
+    def _get_metrics_for_company(self, company: str) -> Dict[str, str]:
+        """Return {metric_key: label} for universal + company-specific metrics."""
+        metrics: Dict[str, str] = {}
+        for key, cfg in self._config.get('metrics.universal', {}).items():
+            metrics[key] = cfg.get('label', key)
+        per_company = self._config.get('metrics.per_company', {})
+        for key, cfg in per_company.get(company.upper(), {}).items():
+            metrics[key] = cfg.get('label', key)
+        return metrics
+
+    def _build_json_schema(self, metrics: Dict[str, str]) -> str:
+        """Build the CoT JSON output schema (includes source field)."""
+        percentage_keys = {'gross_margin', 'operating_margin'}
+        lines = []
+        for key in metrics:
+            unit = '"%"' if key in percentage_keys else '"<unit>"'
+            lines.append(
+                f'        "{key}": {{"value": <number>, "unit": {unit}, "source": "<where found>"}}'
+            )
+        return "{\n" + ",\n".join(lines) + "\n    }"
+
     def create_extraction_prompt(
+        self,
         company: str,
         quarter: str,
         year: int,
@@ -18,7 +47,19 @@ class ChainOfThoughtPrompt:
         """
         Create a CoT prompt with reasoning steps for metric extraction.
         """
-        
+        metrics = self._get_metrics_for_company(company)
+        json_schema = self._build_json_schema(metrics)
+
+        # Build numbered step-2 list from the metric labels
+        step2_items = []
+        for i, (key, label) in enumerate(metrics.items(), 1):
+            step2_items.append(
+                f"{i}. {label}\n"
+                f"   - Location in document: [specify section/table]\n"
+                f"   - Value found: [number with unit]"
+            )
+        step2_text = "\n\n".join(step2_items)
+
         prompt = f"""You are a financial analyst extracting metrics from a financial document.
 Follow these steps carefully:
 
@@ -36,41 +77,10 @@ First, identify what sections are present in this document:
 - What tables or sections contain financial metrics?
 - Where are the key metrics located?
 
-**Step 2: Extract Core Financial Metrics**
+**Step 2: Extract Financial Metrics**
 For each metric below, explain where you found it:
 
-1. Revenue from operations
-   - Look for: "Revenue from operations", "Total revenue", "Net sales"
-   - Location in document: [specify section/table]
-   - Value found: [number with unit]
-
-2. Net profit for the period
-   - Look for: "Net profit", "Profit after tax", "PAT"
-   - Location: [specify]
-   - Value: [number with unit]
-
-3. Basic Earnings per share
-   - Look for: "Basic EPS", "Earnings per share"
-   - Location: [specify]
-   - Value: [number with unit]
-
-4. Total assets
-   - Look for: Balance sheet section, "Total assets"
-   - Location: [specify]
-   - Value: [number with unit]
-
-5. Total liabilities
-   - Look for: Balance sheet section, "Total liabilities"
-   - Location: [specify]
-   - Value: [number with unit]
-
-6. Margins (if calculable or stated)
-   - Gross Margin: [value or "Not Available"]
-   - Operating Margin: [value or "Not Available"]
-
-7. Business segment metrics (if available)
-   - Foods Business Revenue: [value or "Not Available"]
-   - Premium Personal Care contribution: [value or "Not Available"]
+{step2_text}
 
 **Step 3: Verify and Cross-check**
 - Do the numbers make logical sense?
@@ -89,27 +99,15 @@ Provide the extracted metrics in JSON format:
         "key_sections_found": ["<section 1>", "<section 2>"],
         "confidence": "<high/medium/low>"
     }},
-    "metrics": {{
-        "revenue_from_operations": {{"value": <number>, "unit": "<unit>", "source": "<where found>"}},
-        "total_income": {{"value": <number>, "unit": "<unit>", "source": "<where found>"}},
-        "net_profit": {{"value": <number>, "unit": "<unit>", "source": "<where found>"}},
-        "basic_eps": {{"value": <number>, "unit": "<unit>", "source": "<where found>"}},
-        "total_assets": {{"value": <number>, "unit": "<unit>", "source": "<where found>"}},
-        "total_liabilities": {{"value": <number>, "unit": "<unit>", "source": "<where found>"}},
-        "interim_equity_dividend": {{"value": <number>, "unit": "<unit>", "source": "<where found>"}},
-        "gross_margin": {{"value": <number>, "unit": "%", "source": "<where found>"}},
-        "operating_margin": {{"value": <number>, "unit": "%", "source": "<where found>"}},
-        "foods_business_revenue": {{"value": <number>, "unit": "<unit>", "source": "<where found>"}},
-        "premium_personal_care_contribution": {{"value": <number>, "unit": "<unit>", "source": "<where found>"}}
-    }}
+    "metrics": {json_schema}
 }}
 
 Now, work through each step and provide your analysis:"""
-        
+
         return prompt
-    
-    @staticmethod
+
     def create_commentary_extraction_prompt(
+        self,
         company: str,
         quarter: str,
         year: int,

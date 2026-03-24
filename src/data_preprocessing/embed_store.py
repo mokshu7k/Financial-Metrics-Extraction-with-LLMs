@@ -786,20 +786,22 @@ class FinancialVectorStoreManager:
     
     def generate_sample_queries(self) -> List[Dict[str, Any]]:
         """Generate sample queries for testing retrieval quality."""
+        per_company = self.config.get('metrics.per_company', {})
+        known_companies = list(per_company.keys()) if per_company else ['<COMPANY>']
         return [
             {
                 'query': 'What was the revenue growth in Q1 2024?',
-                'expected_companies': ['BRITANNIA'],
+                'expected_companies': known_companies,
                 'expected_document_type': 'financial'
             },
             {
                 'query': 'Tell me about management discussion on market expansion',
-                'expected_companies': ['BRITANNIA'],
+                'expected_companies': known_companies,
                 'expected_document_type': 'transcript'
             },
             {
                 'query': 'What are the key financial metrics for the quarter?',
-                'expected_companies': ['BRITANNIA'],
+                'expected_companies': known_companies,
                 'expected_document_type': 'financial'
             }
         ]

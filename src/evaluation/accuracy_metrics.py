@@ -12,6 +12,7 @@ from difflib import SequenceMatcher
 # Import from utils
 from ..utils.logger import get_logger
 from ..utils.helpers import safe_json_load, format_number
+from ..utils.config_loader import ConfigLoader
 
 logger = get_logger(__name__)
 
@@ -21,23 +22,17 @@ class AccuracyEvaluator:
     against ground truth annotations.
     """
     
-    def __init__(self):
+    def __init__(self, config_path: str = "config.yaml"):
         self.logger = get_logger(__name__)
-        
-        # Define metric types
-        self.metric_types = {
-            'revenue_from_operations': 'numerical',
-            'total_income': 'numerical',
-            'net_profit': 'numerical',
-            'basic_eps': 'numerical',
-            'total_assets': 'numerical',
-            'total_liabilities': 'numerical',
-            'interim_equity_dividend': 'numerical',
-            'gross_margin': 'percentage',
-            'operating_margin': 'percentage',
-            'foods_business_revenue': 'numerical',
-            'premium_personal_care_contribution': 'numerical'
-        }
+        self.config = ConfigLoader(config_path)
+
+        # Build metric_types from config (universal + all per-company)
+        self.metric_types = {}
+        for key, meta in self.config.get('metrics.universal', {}).items():
+            self.metric_types[key] = meta.get('type', 'numerical')
+        for company_metrics in self.config.get('metrics.per_company', {}).values():
+            for key, meta in company_metrics.items():
+                self.metric_types[key] = meta.get('type', 'numerical')
         
         # Define tolerance levels for numerical comparison
         self.tolerance = {
@@ -141,7 +136,8 @@ class AccuracyEvaluator:
             'errors': []
         }
         
-        for metric_name in self.metric_types.keys():
+        all_metric_names = set(ground_truth_metrics.keys()) | set(predicted_metrics.keys())
+        for metric_name in all_metric_names:
             gt_value = ground_truth_metrics.get(metric_name)
             pred_value = predicted_metrics.get(metric_name)
             

@@ -4,12 +4,46 @@ from typing import Dict, List, Any
 
 class RAGPrompt:
     """
-    RAG-based prompts that use retrieved document chunks 
+    RAG-based prompts that use retrieved document chunks
     for context-aware extraction.
+
+    Metrics are loaded from config.yaml so the prompt is fully company-agnostic:
+    universal metrics are applied to every company, and any extra metrics defined
+    under ``metrics.per_company.<COMPANY>`` are appended automatically.
     """
-    
-    @staticmethod
+
+    def __init__(self, config_path: str = "config.yaml"):
+        from ..utils.config_loader import ConfigLoader
+        self._config = ConfigLoader(config_path)
+
+    def _get_metrics_for_company(self, company: str) -> Dict[str, str]:
+        """Return {metric_key: label} for universal + company-specific metrics."""
+        metrics: Dict[str, str] = {}
+        for key, cfg in self._config.get('metrics.universal', {}).items():
+            metrics[key] = cfg.get('label', key)
+        per_company = self._config.get('metrics.per_company', {})
+        for key, cfg in per_company.get(company.upper(), {}).items():
+            metrics[key] = cfg.get('label', key)
+        return metrics
+
+    def _build_json_schema(self, metrics: Dict[str, str]) -> str:
+        """Build the RAG JSON output schema (includes source_context and confidence)."""
+        percentage_keys = {'gross_margin', 'operating_margin'}
+        lines = []
+        for key in metrics:
+            unit = '"%"' if key in percentage_keys else '"<unit>"'
+            lines.append(
+                f'        "{key}": {{\n'
+                f'            "value": <number>,\n'
+                f'            "unit": {unit},\n'
+                f'            "source_context": <context_number>,\n'
+                f'            "confidence": "<high/medium/low>"\n'
+                f'        }}'
+            )
+        return "{\n" + ",\n".join(lines) + "\n    }"
+
     def create_extraction_prompt(
+        self,
         company: str,
         quarter: str,
         year: int,
@@ -18,14 +52,14 @@ class RAGPrompt:
     ) -> str:
         """
         Create RAG prompt with retrieved context chunks.
-        
+
         Args:
             company: Company name
             quarter: Quarter
             year: Year
             query: User query/task
             retrieved_contexts: List of retrieved chunks with metadata
-        
+
         Returns:
             Formatted RAG prompt
         """
@@ -41,7 +75,10 @@ Content:
 
 ---
 """
-        
+        metrics = self._get_metrics_for_company(company)
+        metrics_list = "\n".join([f"- {label}" for label in metrics.values()])
+        json_schema = self._build_json_schema(metrics)
+
         prompt = f"""You are a financial analyst extracting information from financial documents.
 
 **Task:** {query}
@@ -61,17 +98,7 @@ Content:
 5. Maintain the original units and formatting
 
 **Expected Metrics to Extract:**
-- Revenue from operations
-- Total Income
-- Net profit for the period
-- Basic Earnings per share
-- Total assets
-- Total liabilities
-- Interim Equity Dividend
-- Gross Margin
-- Operating Margin
-- Foods Business Revenue
-- Premium Personal Care contribution to domestic revenue
+{metrics_list}
 
 **Output Format (JSON):**
 {{
@@ -83,82 +110,15 @@ Content:
         "primary_source": "<context number>",
         "confidence": "<high/medium/low>"
     }},
-    "metrics": {{
-        "revenue_from_operations": {{
-            "value": <number>,
-            "unit": "<unit>",
-            "source_context": <context_number>,
-            "confidence": "<high/medium/low>"
-        }},
-        "total_income": {{
-            "value": <number>,
-            "unit": "<unit>",
-            "source_context": <context_number>,
-            "confidence": "<high/medium/low>"
-        }},
-        "net_profit": {{
-            "value": <number>,
-            "unit": "<unit>",
-            "source_context": <context_number>,
-            "confidence": "<high/medium/low>"
-        }},
-        "basic_eps": {{
-            "value": <number>,
-            "unit": "<unit>",
-            "source_context": <context_number>,
-            "confidence": "<high/medium/low>"
-        }},
-        "total_assets": {{
-            "value": <number>,
-            "unit": "<unit>",
-            "source_context": <context_number>,
-            "confidence": "<high/medium/low>"
-        }},
-        "total_liabilities": {{
-            "value": <number>,
-            "unit": "<unit>",
-            "source_context": <context_number>,
-            "confidence": "<high/medium/low>"
-        }},
-        "interim_equity_dividend": {{
-            "value": <number>,
-            "unit": "<unit>",
-            "source_context": <context_number>,
-            "confidence": "<high/medium/low>"
-        }},
-        "gross_margin": {{
-            "value": <number>,
-            "unit": "%",
-            "source_context": <context_number>,
-            "confidence": "<high/medium/low>"
-        }},
-        "operating_margin": {{
-            "value": <number>,
-            "unit": "%",
-            "source_context": <context_number>,
-            "confidence": "<high/medium/low>"
-        }},
-        "foods_business_revenue": {{
-            "value": <number>,
-            "unit": "<unit>",
-            "source_context": <context_number>,
-            "confidence": "<high/medium/low>"
-        }},
-        "premium_personal_care_contribution": {{
-            "value": <number>,
-            "unit": "<unit>",
-            "source_context": <context_number>,
-            "confidence": "<high/medium/low>"
-        }}
-    }}
+    "metrics": {json_schema}
 }}
 
 Extract the metrics now:"""
-        
+
         return prompt
-    
-    @staticmethod
+
     def create_commentary_extraction_prompt(
+        self,
         company: str,
         quarter: str,
         year: int,
@@ -168,7 +128,7 @@ Extract the metrics now:"""
         """
         Create RAG prompt for extracting commentary from transcripts.
         """
-        
+
         # Format contexts
         contexts_text = ""
         for i, context in enumerate(retrieved_contexts, 1):
@@ -179,7 +139,7 @@ Context {i} (Section: {section_type}, Score: {context.get('score', 0):.3f}):
 
 ---
 """
-        
+
         prompt = f"""You are analyzing earnings call transcript excerpts.
 
 **Task:** {query}
