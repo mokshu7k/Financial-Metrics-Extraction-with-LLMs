@@ -337,7 +337,137 @@ class FAISSVectorStore:
                     if result[key] != value:
                         return False
         return True
-    
+
+    def search_by_document(
+        self,
+        query_embedding: np.ndarray,
+        company: str,
+        quarter: str,
+        year: int,
+        document_type: str,
+        k: int = 5
+    ) -> List[Dict[str, Any]]:
+        """
+        Retrieve chunks that belong to a SPECIFIC document (company+quarter+year+doc_type),
+        ranked by cosine similarity to the query.
+
+        This solves the retrieval confusion problem: instead of doing a global semantic
+        search across ALL documents (which returns irrelevant chunks because every quarterly
+        report uses similar financial language), we first filter by exact document identity
+        via SQLite metadata, then rank the matching chunks by semantic similarity.
+
+        Strategy:
+          1. Query SQLite for all chunks matching company+quarter+year+document_type.
+          2. Reconstruct their vectors from the FAISS flat index.
+          3. Score each by dot-product with the (normalised) query embedding.
+          4. Return the top-k results sorted by score descending.
+        """
+        if self.index is None or self.metadata_db is None:
+            self.logger.error("Index or metadata DB not initialised")
+            return []
+
+        # Step 1 – exact match by company / quarter / year / doc_type
+        try:
+            cursor = self.metadata_db.execute(
+                """SELECT rowid, chunk_id, document_id, company, quarter, year,
+                          document_type, chunk_type, section_type,
+                          contains_financial_data, token_count, content
+                   FROM chunk_metadata
+                   WHERE company = ? AND quarter = ? AND year = ? AND document_type = ?
+                   ORDER BY rowid""",
+                (company, str(quarter), int(year), document_type)
+            )
+            rows = cursor.fetchall()
+        except Exception as e:
+            self.logger.error(f"SQLite query failed (full filter): {e}")
+            rows = []
+
+        # Fallback 1: company + doc_type only (ignore quarter/year)
+        if not rows:
+            try:
+                cursor = self.metadata_db.execute(
+                    """SELECT rowid, chunk_id, document_id, company, quarter, year,
+                              document_type, chunk_type, section_type,
+                              contains_financial_data, token_count, content
+                       FROM chunk_metadata
+                       WHERE company = ? AND document_type = ?
+                       ORDER BY rowid""",
+                    (company, document_type)
+                )
+                rows = cursor.fetchall()
+                if rows:
+                    self.logger.warning(
+                        f"Exact quarter/year match for {company} {quarter} {year} not found; "
+                        f"falling back to company-only filter ({len(rows)} chunks)"
+                    )
+            except Exception as e:
+                self.logger.error(f"SQLite query failed (company+doctype fallback): {e}")
+                rows = []
+
+        # Fallback 2: doc_type only
+        if not rows:
+            try:
+                cursor = self.metadata_db.execute(
+                    """SELECT rowid, chunk_id, document_id, company, quarter, year,
+                              document_type, chunk_type, section_type,
+                              contains_financial_data, token_count, content
+                       FROM chunk_metadata
+                       WHERE document_type = ?
+                       ORDER BY rowid""",
+                    (document_type,)
+                )
+                rows = cursor.fetchall()
+                if rows:
+                    self.logger.warning(
+                        f"Company match not found; falling back to doc_type-only filter "
+                        f"({len(rows)} chunks)"
+                    )
+            except Exception as e:
+                self.logger.error(f"SQLite query failed (doctype fallback): {e}")
+                rows = []
+
+        if not rows:
+            return []
+
+        # Step 2 – normalise query embedding once
+        qe = query_embedding.copy().astype(np.float32).reshape(1, -1)
+        if self.config.similarity_metric == "cosine":
+            faiss.normalize_L2(qe)
+
+        # Step 3 – score each chunk by reconstructing its FAISS vector
+        scored: List[Dict[str, Any]] = []
+        for row in rows:
+            rowid = row[0]
+            faiss_idx = rowid - 1  # FAISS is 0-based; SQLite rowid is 1-based
+            try:
+                chunk_vec = self.index.reconstruct(int(faiss_idx)).reshape(1, -1).astype(np.float32)
+                score = float(np.dot(qe, chunk_vec.T)[0][0])
+            except Exception:
+                score = 0.0
+
+            scored.append({
+                'score': score,
+                'rank': 0,
+                'chunk_id': row[1],
+                'document_id': row[2],
+                'company': row[3],
+                'quarter': row[4],
+                'year': row[5],
+                'document_type': row[6],
+                'chunk_type': row[7],
+                'section_type': row[8],
+                'contains_financial_data': bool(row[9]),
+                'token_count': row[10],
+                'content': row[11],
+            })
+
+        # Step 4 – rank by score
+        scored.sort(key=lambda x: x['score'], reverse=True)
+        for i, item in enumerate(scored):
+            item['rank'] = i + 1
+
+        return scored[:k]
+
     def save_index(self, filename: str = "financial_index.faiss"):
         """Save the FAISS index to disk."""
         if self.index is None:
@@ -558,6 +688,51 @@ class FinancialVectorStoreManager:
         results = self.vector_store.search(query_embedding, k, filter_criteria)
         
         return results
+
+    def search_chunks_for_document(
+        self,
+        query: str,
+        company: str,
+        quarter: str,
+        year: int,
+        document_type: str,
+        k: int = 5
+    ) -> List[Dict[str, Any]]:
+        """
+        Document-aware RAG retrieval.
+
+        Solves the cross-document confusion problem that arises when all quarterly
+        reports contain nearly identical financial language.  Instead of relying on
+        pure semantic search (which can retrieve chunks from the wrong report), this
+        method:
+          1. Fetches only the chunks that belong to the requested document from SQLite.
+          2. Scores those chunks by their cosine similarity to the query.
+          3. Returns the top-k highest-scoring chunks.
+
+        Falls back gracefully (company-only, then doc-type-only) if an exact
+        company+quarter+year match is not stored in the index.
+        """
+        if not isinstance(self.vector_store, FAISSVectorStore):
+            # ChromaDB path: fall back to semantic search with filter
+            return self.search_similar_chunks(
+                query, k=k,
+                filter_criteria={
+                    'company': company,
+                    'quarter': str(quarter),
+                    'year': int(year),
+                    'document_type': document_type
+                }
+            )
+
+        query_embedding = self.embedding_generator.generate_single_embedding(query)
+        return self.vector_store.search_by_document(
+            query_embedding=query_embedding,
+            company=company,
+            quarter=str(quarter),
+            year=int(year),
+            document_type=document_type,
+            k=k
+        )
     
     @timer("Evaluating retrieval quality")
     def evaluate_retrieval_quality(self, test_queries: List[Dict[str, Any]]) -> Dict[str, float]:

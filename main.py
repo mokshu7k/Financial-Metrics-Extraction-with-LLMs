@@ -410,7 +410,7 @@ class FinancialRAGPipeline:
             model_name=model_name,
             temperature=rag_config.get('temperature', 0.1),
             max_tokens=rag_config.get('max_tokens', 2000),
-            retrieval_k=rag_config.get('retrieval.semantic_search', 5) if isinstance(rag_config.get('retrieval'), dict) else 5,
+            retrieval_k=rag_config.get('retrieval_k', 5),
             vector_store_manager=self.vector_manager,
             api_client=api_client
         )

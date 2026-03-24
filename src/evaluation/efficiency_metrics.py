@@ -109,8 +109,8 @@ class EfficiencyEvaluator:
             'aggregate_metrics': {}
         }
         
-        # Collect metrics from all files
-        for pred_file in predictions_dir.glob("*.json"):
+        # Collect metrics from all files — search recursively into financial/ and transcript/ subdirs
+        for pred_file in predictions_dir.glob("**/*.json"):
             if 'summary' in pred_file.name:
                 continue
             

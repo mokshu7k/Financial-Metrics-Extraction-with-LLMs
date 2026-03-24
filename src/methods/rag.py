@@ -100,106 +100,107 @@ class RAGExtractor:
         document_type: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """
-        Retrieve relevant document chunks with RELAXED filtering.
-        
-        CRITICAL FIX: The original implementation was too restrictive.
-        Now we try multiple strategies to get relevant contexts.
+        Retrieve relevant document chunks, using document-specific retrieval first.
+
+        Problem context
+        ----------------
+        All quarterly financial reports contain nearly-identical language (revenue,
+        profit, EPS, margins …).  A global semantic search therefore cannot reliably
+        distinguish BRITANNIA Q1 2024 from BRITANNIA Q3 2025 — the embeddings are
+        too similar.
+
+        Solution
+        ---------
+        Strategy 1 (preferred) – Document-specific retrieval via SQLite metadata:
+            Ask the vector store to return ONLY the chunks that belong to this exact
+            company/quarter/year document, ranked internally by cosine similarity.
+            This bypasses the cross-document confusion entirely.
+
+        Strategy 2  – Broad semantic search with metadata post-filter (fallback if
+            the document was not found in the index, e.g. embedding step not yet run).
+
+        Strategy 3  – Pure semantic search with no filter (last resort).
         """
         if not self.vector_store_manager:
             logger.error("No vector store manager initialized")
             return []
-        
+
         start_time = datetime.now()
         retrieved = []
-        
-        # Strategy 1: Try with full filter (company + quarter + year + doc_type)
+
+        # ── Strategy 1: document-specific retrieval (avoids cross-document confusion) ─
         try:
-            filter_criteria = {
-                'company': company,
-                'quarter': quarter,
-                'year': year
-            }
-            
-            if document_type:
-                filter_criteria['document_type'] = document_type
-            
-            logger.info(f"RAG Retrieval - Attempting with filter: {filter_criteria}")
-            
-            retrieved = self.vector_store_manager.search_similar_chunks(
-                query=query,
-                k=self.retrieval_k,
-                filter_criteria=filter_criteria
+            logger.info(
+                f"RAG Retrieval – Strategy 1 (document-specific): "
+                f"{company} {quarter} {year} {document_type}"
             )
-            
-            logger.info(f"RAG Retrieval - Strategy 1 (Full Filter): Retrieved {len(retrieved)} chunks")
-            
+            retrieved = self.vector_store_manager.search_chunks_for_document(
+                query=query,
+                company=company,
+                quarter=str(quarter),
+                year=int(year),
+                document_type=document_type or '',
+                k=self.retrieval_k
+            )
+            logger.info(
+                f"RAG Retrieval – Strategy 1: retrieved {len(retrieved)} chunks"
+            )
         except Exception as e:
-            logger.warning(f"RAG Retrieval - Strategy 1 failed: {e}")
-        
-        # Strategy 2: If no results, try with just company and doc_type
+            logger.warning(f"RAG Retrieval – Strategy 1 failed: {e}")
+
+        # ── Strategy 2: semantic search + metadata post-filter ────────────────────────
         if not retrieved:
             try:
-                filter_criteria = {'company': company}
+                filter_criteria: Dict[str, Any] = {'company': company}
                 if document_type:
                     filter_criteria['document_type'] = document_type
-                
-                logger.info(f"RAG Retrieval - Attempting with relaxed filter: {filter_criteria}")
-                
+
+                logger.info(
+                    f"RAG Retrieval – Strategy 2 (semantic + filter): {filter_criteria}"
+                )
                 retrieved = self.vector_store_manager.search_similar_chunks(
                     query=query,
                     k=self.retrieval_k,
                     filter_criteria=filter_criteria
                 )
-                
-                logger.info(f"RAG Retrieval - Strategy 2 (Company + DocType): Retrieved {len(retrieved)} chunks")
-                
-            except Exception as e:
-                logger.warning(f"RAG Retrieval - Strategy 2 failed: {e}")
-        
-        # Strategy 3: If still no results, try with just doc_type
-        if not retrieved and document_type:
-            try:
-                filter_criteria = {'document_type': document_type}
-                
-                logger.info(f"RAG Retrieval - Attempting with minimal filter: {filter_criteria}")
-                
-                retrieved = self.vector_store_manager.search_similar_chunks(
-                    query=query,
-                    k=self.retrieval_k,
-                    filter_criteria=filter_criteria
+                logger.info(
+                    f"RAG Retrieval – Strategy 2: retrieved {len(retrieved)} chunks"
                 )
-                
-                logger.info(f"RAG Retrieval - Strategy 3 (DocType Only): Retrieved {len(retrieved)} chunks")
-                
             except Exception as e:
-                logger.warning(f"RAG Retrieval - Strategy 3 failed: {e}")
-        
-        # Strategy 4: Last resort - no filtering, just semantic search
+                logger.warning(f"RAG Retrieval – Strategy 2 failed: {e}")
+
+        # ── Strategy 3: pure semantic search – no filter ──────────────────────────────
         if not retrieved:
             try:
-                logger.info("RAG Retrieval - Attempting with NO filter (semantic only)")
-                
+                logger.info("RAG Retrieval – Strategy 3 (pure semantic, no filter)")
                 retrieved = self.vector_store_manager.search_similar_chunks(
                     query=query,
                     k=self.retrieval_k,
                     filter_criteria=None
                 )
-                
-                logger.info(f"RAG Retrieval - Strategy 4 (No Filter): Retrieved {len(retrieved)} chunks")
-                
+                logger.info(
+                    f"RAG Retrieval – Strategy 3: retrieved {len(retrieved)} chunks"
+                )
             except Exception as e:
-                logger.error(f"RAG Retrieval - All strategies failed: {e}")
-        
+                logger.error(f"RAG Retrieval – all strategies failed: {e}")
+
         retrieval_time = (datetime.now() - start_time).total_seconds()
         self.total_retrieval_time += retrieval_time
         self.num_retrievals += 1
-        
+
         if retrieved:
-            logger.info(f"✓ Retrieved {len(retrieved)} contexts in {retrieval_time:.2f}s")
-            logger.info(f"  Top scores: {[c.get('score', 0) for c in retrieved[:3]]}")
-            logger.info(f"  Query: {query[:100]}...")
+            logger.info(
+                f"✓ Retrieved {len(retrieved)} contexts in {retrieval_time:.2f}s"
+            )
+            logger.info(
+                f"  Top scores: {[c.get('score', 0) for c in retrieved[:3]]}"
+            )
         else:
-            logger.warning(f"✗ NO contexts retrieved for query: {query[:100]}...")
+            logger.warning(
+                f"✗ NO contexts retrieved for {company} {quarter} {year}: {query[:80]}…"
+            )
+
+        return retrieved
         
         return retrieved
     

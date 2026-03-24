@@ -433,7 +433,7 @@ class AccuracyEvaluator:
             'aggregate_metrics': {}
         }
         
-        for pred_file in predictions_dir.glob("*.json"):
+        for pred_file in predictions_dir.glob("**/*.json"):
             if 'summary' in pred_file.name:
                 continue
             
