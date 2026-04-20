@@ -7,15 +7,26 @@ from pathlib import Path
 from datetime import datetime
 
 from src.prompts.rag_prompt import RAGPrompt
-from src.data_preprocessing.embed_store import FinancialVectorStoreManager
+from src.data_preprocessing.vectorless_retrieval import VectorlessRetriever
 from src.utils.helpers import timer, retry_on_failure, calculate_cost, safe_json_save
 
 logger = logging.getLogger(__name__)
+
+# Lazy import of FinancialVectorStoreManager to avoid FAISS hangs on Windows
+try:
+    from src.data_preprocessing.embed_store import FinancialVectorStoreManager
+except (ImportError, OSError, KeyError, AttributeError, Exception) as e:
+    logger.warning(f"Could not import FinancialVectorStoreManager: {e}")
+    logger.warning("Vector-based RAG will not be available, but vectorless RAG will work")
+    FinancialVectorStoreManager = None
 
 class RAGExtractor:
     """
     RAG-based extraction that retrieves relevant chunks 
     before generating responses.
+    
+    Supports both vector-based retrieval (embeddings + FAISS) and 
+    vectorless retrieval (lexical/keyword matching).
     """
     
     def __init__(
@@ -25,7 +36,10 @@ class RAGExtractor:
         max_tokens: int = 2000,
         retrieval_k: int = 5,
         vector_store_manager: Optional[FinancialVectorStoreManager] = None,
-        api_client=None
+        api_client=None,
+        vectorless: bool = False,
+        chunks_dir: str = "data/processed/chunks",
+        chunk_type: str = "fixed_size"
     ):
         self.model_name = model_name
         self.temperature = temperature
@@ -33,6 +47,18 @@ class RAGExtractor:
         self.retrieval_k = retrieval_k
         self.vector_store_manager = vector_store_manager
         self.api_client = api_client
+        self.vectorless = vectorless
+        
+        # Initialize vectorless retriever if enabled
+        if self.vectorless:
+            self.vectorless_retriever = VectorlessRetriever(
+                chunks_dir=chunks_dir,
+                chunk_type=chunk_type
+            )
+            logger.info("RAGExtractor initialized with VECTORLESS retrieval")
+        else:
+            self.vectorless_retriever = None
+            logger.info("RAGExtractor initialized with VECTOR-BASED retrieval")
         
         self.prompt_generator = RAGPrompt()
         
@@ -100,7 +126,10 @@ class RAGExtractor:
         document_type: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """
-        Retrieve relevant document chunks, using document-specific retrieval first.
+        Retrieve relevant document chunks using either vectorless or vector-based method.
+
+        If vectorless mode is enabled, uses keyword/lexical matching.
+        Otherwise, uses embeddings-based semantic search with fallback strategies.
 
         Problem context
         ----------------
@@ -109,24 +138,71 @@ class RAGExtractor:
         distinguish BRITANNIA Q1 2024 from BRITANNIA Q3 2025 — the embeddings are
         too similar.
 
-        Solution
+        Solutions
         ---------
-        Strategy 1 (preferred) – Document-specific retrieval via SQLite metadata:
-            Ask the vector store to return ONLY the chunks that belong to this exact
-            company/quarter/year document, ranked internally by cosine similarity.
-            This bypasses the cross-document confusion entirely.
+        VECTORLESS (keyword-based):
+          - Strategy 0: Document-specific keyword/term overlap matching.
+          - No embeddings needed, fast and lightweight.
 
-        Strategy 2  – Broad semantic search with metadata post-filter (fallback if
-            the document was not found in the index, e.g. embedding step not yet run).
-
-        Strategy 3  – Pure semantic search with no filter (last resort).
+        VECTOR-BASED (embedding-based):
+          - Strategy 1: Document-specific retrieval via SQLite + FAISS.
+          - Strategy 2: Broad semantic search with metadata post-filter.
+          - Strategy 3: Pure semantic search with no filter (last resort).
         """
+        start_time = datetime.now()
+        retrieved = []
+
+        # ═══════════════════════════════════════════════════════════════════════════════
+        # VECTORLESS PATH: Use keyword matching instead of embeddings
+        # ═══════════════════════════════════════════════════════════════════════════════
+        if self.vectorless:
+            if not self.vectorless_retriever:
+                logger.error("Vectorless mode enabled but retriever not initialized")
+                return []
+
+            try:
+                logger.info(
+                    f"RAG Retrieval – VECTORLESS (keyword-based): "
+                    f"{company} {quarter} {year} {document_type}"
+                )
+                retrieved = self.vectorless_retriever.retrieve_for_document(
+                    query=query,
+                    company=company,
+                    quarter=str(quarter),
+                    year=int(year),
+                    document_type=document_type or 'financial',
+                    k=self.retrieval_k
+                )
+                logger.info(
+                    f"RAG Retrieval – VECTORLESS: retrieved {len(retrieved)} chunks"
+                )
+            except Exception as e:
+                logger.error(f"RAG Retrieval – VECTORLESS failed: {e}")
+
+            retrieval_time = (datetime.now() - start_time).total_seconds()
+            self.total_retrieval_time += retrieval_time
+            self.num_retrievals += 1
+
+            if retrieved:
+                logger.info(
+                    f"✓ Retrieved {len(retrieved)} contexts in {retrieval_time:.2f}s (vectorless)"
+                )
+                logger.info(
+                    f"  Top scores: {[c.get('score', 0) for c in retrieved[:3]]}"
+                )
+            else:
+                logger.warning(
+                    f"✗ NO contexts retrieved (vectorless) for {company} {quarter} {year}: {query[:80]}…"
+                )
+
+            return retrieved
+
+        # ═══════════════════════════════════════════════════════════════════════════════
+        # VECTOR-BASED PATH: Use embeddings + semantic search
+        # ═══════════════════════════════════════════════════════════════════════════════
         if not self.vector_store_manager:
             logger.error("No vector store manager initialized")
             return []
-
-        start_time = datetime.now()
-        retrieved = []
 
         # ── Strategy 1: document-specific retrieval (avoids cross-document confusion) ─
         try:
@@ -200,8 +276,6 @@ class RAGExtractor:
                 f"✗ NO contexts retrieved for {company} {quarter} {year}: {query[:80]}…"
             )
 
-        return retrieved
-        
         return retrieved
     
     def extract_metrics(
