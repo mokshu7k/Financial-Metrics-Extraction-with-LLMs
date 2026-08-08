@@ -377,21 +377,35 @@ class FinancialRAGPipeline:
         }
     
     @timer("Extraction with RAG")
-    def run_rag_extraction(self, documents: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Run RAG-based extraction on documents."""
+    def run_rag_extraction(self, documents: List[Dict[str, Any]], vectorless: bool = False) -> Dict[str, Any]:
+        """Run RAG-based extraction on documents.
+        
+        Args:
+            documents: List of documents to extract from
+            vectorless: If True, use keyword-based retrieval; otherwise use embeddings
+        
+        Returns:
+            Extraction results
+        """
         self.logger.info("="*80)
         self.logger.info("STEP 4c: RAG EXTRACTION")
+        mode = "VECTORLESS (keyword-based)" if vectorless else "VECTOR-BASED (embeddings)"
+        self.logger.info(f"Mode: {mode}")
         self.logger.info("="*80)
-        
-        # Ensure vector store is loaded
-        if not self.vector_manager:
-            self.logger.error("Vector store not initialized. Run embedding generation first.")
-            return {'error': 'Vector store not available'}
         
         # Get model configuration
         rag_config = self.config.get('rag_methods.rag', {})
         # Changed default model to Groq-supported Mixtral
         model_name = rag_config.get('model', 'llama-3.3-70b-versatile')
+        
+        # Only require vector store if not using vectorless mode
+        if not vectorless:
+            # Ensure vector store is loaded
+            if not self.vector_manager:
+                self.logger.error("Vector store not initialized. Run embedding generation first.")
+                return {'error': 'Vector store not available'}
+        else:
+            self.logger.info("Vectorless mode: vector store not needed")
         
         # Determine which client to use: Prioritize Groq
         if self.groq_client:
@@ -405,14 +419,22 @@ class FinancialRAGPipeline:
             self.logger.error(f"Groq API client not available for model: {model_name}")
             return {'error': 'No API client available'}
         
+        # Get vectorless config if needed
+        vectorless_config = rag_config.get('vectorless_config', {})
+        chunks_dir = vectorless_config.get('chunks_dir', 'data/processed/chunks')
+        chunk_type = vectorless_config.get('chunk_type', 'fixed_size')
+        
         # Initialize extractor
         extractor = RAGExtractor(
             model_name=model_name,
             temperature=rag_config.get('temperature', 0.1),
             max_tokens=rag_config.get('max_tokens', 2000),
             retrieval_k=rag_config.get('retrieval_k', 5),
-            vector_store_manager=self.vector_manager,
-            api_client=api_client
+            vector_store_manager=self.vector_manager if not vectorless else None,
+            api_client=api_client,
+            vectorless=vectorless,
+            chunks_dir=chunks_dir,
+            chunk_type=chunk_type
         )
         
         # Run extraction
@@ -425,6 +447,7 @@ class FinancialRAGPipeline:
         stats = extractor.get_statistics()
         self.exp_logger.log_metrics({
             'rag_model': model_name,
+            'rag_mode': 'vectorless' if vectorless else 'vector-based',
             'rag_total_cost': stats['total_cost_usd'],
             'rag_total_tokens': stats['total_tokens'],
             'rag_num_requests': stats['total_requests'],
@@ -506,7 +529,8 @@ class FinancialRAGPipeline:
         skip_preprocessing: bool = False,
         skip_chunking: bool = False,
         skip_embedding: bool = False,
-        methods_to_run: Optional[List[str]] = None
+        methods_to_run: Optional[List[str]] = None,
+        vectorless: bool = False
     ) -> Dict[str, Any]:
         """
         Run the complete pipeline from start to finish.
@@ -516,6 +540,7 @@ class FinancialRAGPipeline:
             skip_chunking: Skip chunking step
             skip_embedding: Skip embedding generation
             methods_to_run: List of methods to run (zero_shot, chain_of_thought, rag)
+            vectorless: Use vectorless RAG retrieval instead of embeddings
         
         Returns:
             Complete pipeline results
@@ -577,7 +602,7 @@ class FinancialRAGPipeline:
         
         if 'rag' in methods_to_run:
             try:
-                extraction_results['rag'] = self.run_rag_extraction(documents)
+                extraction_results['rag'] = self.run_rag_extraction(documents, vectorless=vectorless)
             except Exception as e:
                 self.logger.error(f"RAG extraction failed: {e}")
                 extraction_results['rag'] = {'error': str(e)}
@@ -646,6 +671,8 @@ Examples:
     parser.add_argument('--chunk-strategy', type=str,
                        choices=['fixed_size', 'paragraph', 'section'],
                        help='Chunking strategy to use')
+    parser.add_argument('--rag-vectorless', action='store_true',
+                       help='Use vectorless (keyword-based) retrieval for RAG instead of embeddings')
     
     # Force options
     parser.add_argument('--force-preprocess', action='store_true',
@@ -680,7 +707,8 @@ def main():
                 skip_preprocessing=args.skip_preprocess,
                 skip_chunking=args.skip_chunk,
                 skip_embedding=args.skip_embed,
-                methods_to_run=args.methods
+                methods_to_run=args.methods,
+                vectorless=args.rag_vectorless
             )
             
         elif args.preprocess:
@@ -714,7 +742,7 @@ def main():
             if 'chain_of_thought' in methods:
                 pipeline.run_cot_extraction(documents)
             if 'rag' in methods:
-                pipeline.run_rag_extraction(documents)
+                pipeline.run_rag_extraction(documents, vectorless=args.rag_vectorless)
                 
         elif args.evaluate:
             # Run evaluation only
